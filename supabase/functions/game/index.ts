@@ -9,8 +9,12 @@ import {
   newShelter,
   openShelter,
   randomSeed,
+  refillSeeds,
   resumeShelter,
+  shelterFromOrigin,
   startRaid,
+  stateHash,
+  syncOps,
 } from './_game.js';
 
 const CORS = {
@@ -71,6 +75,8 @@ Deno.serve(async (req) => {
     let state: State;
     let error: string | undefined;
     let value: unknown;
+    // deno-lint-ignore no-explicit-any
+    let events: { kind: string; data?: unknown }[] = [];
 
     switch (body.action) {
       case 'load':
@@ -100,6 +106,19 @@ Deno.serve(async (req) => {
         else error = r.error;
         break;
       }
+      case 'sync': {
+        // Fila do aparelho: refaz as ações em ordem a partir do último estado confirmado.
+        const device = typeof body.device === 'string' ? body.device.slice(0, 64) : '';
+        if (!device) return json({ error: 'Aparelho sem identificação.' }, 400);
+        const ops = Array.isArray(body.ops) ? body.ops : [];
+        state = saved ? resumeShelter(saved, now, 0) : (shelterFromOrigin(body.origin, now) ?? newShelter(now));
+        const r = syncOps(state, device, ops, now, DEV_TOOLS);
+        const match = !r.applied || stateHash(state) === body.hash;
+        refillSeeds(state, randomSeed);
+        events = r.events;
+        value = { upTo: r.upTo, clockAhead: r.clockAhead, match };
+        break;
+      }
       case 'skip':
         state = resumeShelter(saved, now, randomSeed());
         if (DEV_TOOLS) devSkip(state, Number(body.hours) || 0);
@@ -125,6 +144,17 @@ Deno.serve(async (req) => {
     }
     // Métricas: abertura do jogo, incursões, fim da história e recomeço.
     const was = saved ? isFinished(resumeShelter(saved, now, 0)) : false;
+    if (body.action === 'sync') {
+      if (!saved) await track(user.id, 'first_session', state);
+      const rows = events.map((e) => ({ user_id: user.id, kind: e.kind, ...snapshot(state), data: e.data ?? null }));
+      if (rows.length) {
+        try {
+          await admin.from('play_events').insert(rows);
+        } catch {
+          // Métrica perdida não importa.
+        }
+      }
+    }
     if (body.action === 'load') await track(user.id, saved ? 'session' : 'first_session', state);
     if (body.action === 'finishRaid' && value) await track(user.id, 'raid', state, value);
     if (body.action === 'reset') await track(user.id, 'reset', saved ?? state, { ended: saved?.ended ?? null });

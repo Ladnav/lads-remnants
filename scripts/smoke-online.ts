@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createClient } from '@supabase/supabase-js';
 import { applyAction, createRaid } from '../src/sim/raid/raid';
 import type { RaidTicket, ShelterState } from '../src/sim/shelter/types';
+import { applyOp, stateHash, type SyncOp } from '../src/server/sync';
 
 const env = Object.fromEntries(
   readFileSync('.env.local', 'utf8')
@@ -58,3 +59,28 @@ console.log('✓ RLS escrita bloqueada', writeErr?.message ?? `hour continua ${a
 
 const skip = await call({ action: 'skip', hours: 6 });
 console.log('✓ +6h', skip.error ?? `hora ${skip.state.hour}`);
+
+// Save que sincroniza: a fila de um aparelho, conferida pelo servidor.
+const device = `smoke-${Date.now().toString(36)}`;
+const first = await call<{ upTo: number; match: boolean; clockAhead: boolean }>({ action: 'sync', device, ops: [], hash: null, origin: null });
+console.log('✓ sync vazio', `${first.state.seeds?.length} sementes no talão`);
+const local = JSON.parse(JSON.stringify(first.state)) as ShelterState;
+const now = Date.now();
+const ops: SyncOp[] = [
+  { n: 1, at: now, k: 'open' },
+  { n: 2, at: now + 1, k: 'cmd', cmd: { type: 'ration', on: !local.rationing } },
+  { n: 3, at: now + 2, k: 'cmd', cmd: { type: 'seen' } },
+];
+for (const op of ops) applyOp(local, device, op);
+const synced = await call<{ upTo: number; match: boolean; clockAhead: boolean }>({ action: 'sync', device, ops, hash: stateHash(local), origin: null });
+console.log('✓ fila conferida', synced.value, 'racionando:', synced.state.rationing);
+const again = await call<{ upTo: number; match: boolean; clockAhead: boolean }>({ action: 'sync', device, ops, hash: stateHash(local), origin: null });
+console.log('✓ fila repetida não vale duas vezes', again.value, 'racionando:', again.state.rationing);
+const ahead = await call<{ upTo: number; match: boolean; clockAhead: boolean }>({
+  action: 'sync',
+  device,
+  ops: [{ n: 4, at: Date.now() + 6 * 3600 * 1000, k: 'cmd', cmd: { type: 'ration', on: !synced.state.rationing } }],
+  hash: null,
+  origin: null,
+});
+console.log('✓ relógio adiantado recusado', ahead.value, 'racionando:', ahead.state.rationing);

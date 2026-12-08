@@ -105,8 +105,11 @@ const clockOf = (hour: number): string => `dia ${dayOf(hour)}, ${String(hourOfDa
  * e diz se aconteceu algo que mereça um aviso. No máximo um aviso por vez, o mais urgente.
  * Não mexe em quem está no meio de uma incursão nem em história encerrada.
  */
-export function tickShelter(saved: ShelterState, nowMs: number): { state: ShelterState; changed: boolean; notice: Notice | null } {
+export function tickShelter(saved: ShelterState, nowMs: number, notifiedMs = 0): { state: ShelterState; changed: boolean; notice: Notice | null } {
   const s = migrate(saved);
+  // O que já foi avisado numa rodada anterior não conta de novo (o estado guardado não é avançado aqui:
+  // ele só muda com as ações do jogador, para a fila offline bater).
+  if (notifiedMs > s.lastRealMs && !s.activeRaid) advanceTo(s, notifiedMs);
   if (s.activeRaid || isFinished(s)) return { state: s, changed: false, notice: null };
   const before = {
     hour: s.hour,

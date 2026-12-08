@@ -143,6 +143,13 @@ export interface ShelterState {
   ended: { hour: number; saved: string[] } | null;
   /** Quantas visitas já bateram na porta. A primeira vem cedo, para o começo não ficar parado. */
   visits: number;
+  /**
+   * Talão de sementes: as próximas incursões, já sorteadas pelo servidor. Cada incursão usa a primeira;
+   * sem internet, dá para jogar até acabar. Só o servidor (ou o modo 100% local) repõe.
+   */
+  seeds?: number[];
+  /** Última ação aplicada de cada aparelho (fila offline): a mesma ação nunca vale duas vezes. */
+  synced?: Record<string, number>;
 }
 
 export interface RaidTicket {

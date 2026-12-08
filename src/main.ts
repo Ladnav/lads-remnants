@@ -13,13 +13,14 @@ import { isMuted, setAmbience, sfx, toggleMute, unlockOnGesture } from './game/s
 import { ensureLook, survivorLook } from './game/sprites';
 import { SHOWN_RESOURCES, ShelterUi, clock, diaryHtml, fmt, groupHtml, profileHtml, type View } from './game/shelterUi';
 import { LocalBackend, pushState, type Backend, type PushState } from './net/backend';
-import { SupabaseBackend } from './net/supabase';
-import { applyCommand, type RaidRequest } from './server/game';
+import { SupabaseRemote } from './net/supabase';
+import { SyncedBackend } from './net/synced';
+import type { RaidRequest } from './server/game';
 import { MAP_H, MAP_W } from './sim/raid/mapgen';
 import type { Action } from './sim/raid/types';
 import { aliveSurvivors, dayOf, hourOfDay, isNight } from './sim/shelter/core';
 import { pendingEmergencies } from './sim/shelter/expeditions';
-import { advanceTo, isFinished, markSeen } from './sim/shelter/shelter';
+import { isFinished } from './sim/shelter/shelter';
 import type { ShelterState } from './sim/shelter/types';
 
 const hud = document.getElementById('hud')!;
@@ -33,13 +34,24 @@ function pickBackend(): Backend {
   const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
   const key = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
   const forceOffline = new URLSearchParams(location.search).has('offline');
-  return url && key && !forceOffline ? new SupabaseBackend(url, key) : new LocalBackend();
+  return url && key && !forceOffline ? new SyncedBackend(new SupabaseRemote(url, key)) : new LocalBackend();
 }
 
 let backend = pickBackend();
 let shelter!: ShelterState;
 let mode: View | 'raid' = 'shelter';
 let busy = false;
+
+/** Resposta do servidor chegou: troca pelo estado oficial (durante a incursão, só guarda). */
+function listen(b: Backend): void {
+  b.onState((s, note) => {
+    shelter = s;
+    if (mode === 'raid') return;
+    shelterUi.attach(s);
+    if (note) shelterUi.setError(note);
+    render();
+  });
+}
 
 const shelterScene = new ShelterScene(() => render());
 const regionScene = new RegionScene(() => render());
@@ -72,9 +84,6 @@ function portrait(id: string): string | null {
 const shelterUi = new ShelterUi({ hud, top: topbar, ticker }, {
   changed: () => render(),
   command: async (cmd) => {
-    // Otimista: aplica já (mesmas regras do servidor) e troca pelo estado oficial na resposta.
-    if (backend.online) applyCommand(shelter, cmd, Date.now());
-    render();
     try {
       const r = await backend.command(cmd);
       adopt(r.state);
@@ -186,16 +195,19 @@ function adopt(s: ShelterState): void {
 }
 
 async function boot(): Promise<void> {
+  listen(backend);
   modal(`${banner('title', 'hero')}<h1>LADS REMNANTS</h1><p>${backend.online ? 'Conectando ao abrigo…' : 'Abrindo o abrigo…'}</p>`);
   try {
     shelter = await backend.load();
   } catch (e) {
     modal(`${banner('title', 'hero')}<h1>LADS REMNANTS</h1>
       <p class="bad">Não foi possível falar com o servidor: ${(e as Error).message}</p>
-      <div class="actions"><button class="primary" id="retry">Tentar de novo</button><button id="offline">Jogar offline</button></div>`);
+      <p class="small muted">Sem internet dá para começar um abrigo novo neste aparelho. Ele sobe para a sua conta quando a conexão voltar.</p>
+      <div class="actions"><button class="primary" id="retry">Tentar de novo</button><button id="offline">Começar sem internet</button></div>`);
     document.getElementById('retry')!.addEventListener('click', () => void boot());
     document.getElementById('offline')!.addEventListener('click', () => {
-      backend = new LocalBackend();
+      if (backend.startOffline) backend.startOffline();
+      else backend = new LocalBackend();
       void boot();
     });
     return;
@@ -281,7 +293,7 @@ function ambience(): void {
 function render(): void {
   ambience();
   if (mode === 'raid' || !shelter) return;
-  markSeen(shelter);
+  backend.seen();
   if (mode === 'shelter') {
     hint.textContent = 'Defina tarefas, construa e cuide do grupo. O abrigo continua rodando com a aba fechada.';
     if (shelterScene.ready) shelterScene.draw(shelter);
@@ -297,7 +309,7 @@ setInterval(() => {
   if (!shelter || mode === 'raid') return;
   // O que aconteceu nesta virada de hora decide o som: batida na porta, alarme, notícia boa ou ruim.
   const before = { diary: shelter.diary.length, doors: shelter.dilemmas.length, alarms: pendingEmergencies(shelter).length };
-  if (!advanceTo(shelter, Date.now())) return;
+  if (!backend.advance(Date.now())) return;
   const news = shelter.diary.slice(before.diary);
   if (pendingEmergencies(shelter).length > before.alarms) sfx('alert');
   else if (shelter.dilemmas.length > before.doors) sfx('knock');
@@ -307,18 +319,6 @@ setInterval(() => {
   render();
 }, 1000);
 
-setInterval(() => {
-  if (!backend?.online || !shelter || mode === 'raid' || busy) return;
-  backend
-    .load()
-    .then((s) => {
-      if (mode !== 'raid') {
-        adopt(s);
-        render();
-      }
-    })
-    .catch(() => {});
-}, 5 * 60 * 1000);
 
 async function playRaid(req: RaidRequest): Promise<void> {
   if (busy) return;

@@ -1,24 +1,11 @@
 import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js';
-import type { RaidRequest, ShelterCommand } from '../server/game';
-import type { Action } from '../sim/raid/types';
-import type { RaidOutcome } from '../sim/shelter/shelter';
-import type { RaidTicket, ShelterState } from '../sim/shelter/types';
-import type { Account, Backend, Reply } from './backend';
-
-type Body =
-  | { action: 'load' }
-  | { action: 'reset' }
-  | { action: 'command'; cmd: ShelterCommand }
-  | { action: 'startRaid'; req: RaidRequest }
-  | { action: 'finishRaid'; raidId: number; actions: Action[] }
-  | { action: 'skip'; hours: number };
+import type { Account } from './backend';
 
 /**
- * Modo online: o servidor (Edge Function "game") é a autoridade. O jogador entra
- * como anônimo e pode vincular um e-mail depois sem perder o abrigo.
+ * Conexão com o Supabase: login (anônimo, com e-mail vinculado depois), chamadas à Edge Function
+ * "game" e avisos. Quem decide o jogo é o SyncedBackend (net/synced.ts); aqui é só o transporte.
  */
-export class SupabaseBackend implements Backend {
-  readonly online = true;
+export class SupabaseRemote {
   private sb: SupabaseClient;
   private session: Session | null = null;
 
@@ -40,44 +27,42 @@ export class SupabaseBackend implements Backend {
     this.session = anon.session;
   }
 
-  private async call<T>(body: Body): Promise<Reply<T>> {
+  /** Chama a função "game". Erro de rede ou do servidor vira exceção. */
+  async call<T>(body: unknown, timeoutMs = 15000): Promise<T> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) throw new Error('Sem internet.');
     await this.ensureSession();
-    const res = await fetch(`${this.url}/functions/v1/game`, {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${this.url}/functions/v1/game`, {
+        method: 'POST',
+        signal: ctrl.signal,
+        headers: { 'Content-Type': 'application/json', apikey: this.key, Authorization: `Bearer ${this.session!.access_token}` },
+        body: JSON.stringify(body),
+      });
+      const json = (await res.json().catch(() => ({}))) as T & { error?: string; state?: unknown };
+      if (!res.ok || !json.state) throw new Error(json.error ?? `Servidor respondeu ${res.status}.`);
+      return json;
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw new Error('O servidor demorou demais para responder.');
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Envio ao fechar a aba: segue mesmo com a página indo embora, e a resposta é ignorada. */
+  beacon(body: unknown): void {
+    if (!this.session) return;
+    const text = JSON.stringify(body);
+    // O navegador limita o corpo de um envio "keepalive" a 64 KB.
+    if (text.length > 60000) return;
+    void fetch(`${this.url}/functions/v1/game`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: this.key,
-        Authorization: `Bearer ${this.session!.access_token}`,
-      },
-      body: JSON.stringify(body),
-    });
-    const json = (await res.json().catch(() => ({}))) as Partial<Reply<T>> & { error?: string };
-    if (!res.ok || !json.state) throw new Error(json.error ?? `Servidor respondeu ${res.status}.`);
-    return json as Reply<T>;
-  }
-
-  async load(): Promise<ShelterState> {
-    return (await this.call({ action: 'load' })).state;
-  }
-
-  command(cmd: ShelterCommand): Promise<Reply> {
-    return this.call({ action: 'command', cmd });
-  }
-
-  startRaid(req: RaidRequest): Promise<Reply<RaidTicket>> {
-    return this.call({ action: 'startRaid', req });
-  }
-
-  finishRaid(raidId: number, actions: Action[]): Promise<Reply<RaidOutcome>> {
-    return this.call({ action: 'finishRaid', raidId, actions });
-  }
-
-  skip(hours: number): Promise<Reply> {
-    return this.call({ action: 'skip', hours });
-  }
-
-  async reset(): Promise<ShelterState> {
-    return (await this.call({ action: 'reset' })).state;
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json', apikey: this.key, Authorization: `Bearer ${this.session.access_token}` },
+      body: text,
+    }).catch(() => {});
   }
 
   account(): Account {
@@ -86,7 +71,11 @@ export class SupabaseBackend implements Backend {
   }
 
   async linkEmail(email: string): Promise<string> {
-    await this.ensureSession();
+    try {
+      await this.ensureSession();
+    } catch {
+      return 'Sem internet agora. Tente vincular quando a conexão voltar.';
+    }
     const { error } = await this.sb.auth.updateUser({ email });
     if (error) return `Não deu: ${error.message}`;
     return `Enviamos um link de confirmação para ${email}. Depois de confirmar, o abrigo fica salvo nesse e-mail.`;
@@ -100,8 +89,8 @@ export class SupabaseBackend implements Backend {
     const reg = await navigator.serviceWorker.getRegistration();
     if (!reg) return 'Os avisos só funcionam na versão publicada do jogo.';
     if ((await Notification.requestPermission()) !== 'granted') return 'Sem permissão. Libere as notificações deste site nas configurações do navegador.';
-    await this.ensureSession();
     try {
+      await this.ensureSession();
       const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }));
       const j = sub.toJSON();
       const { error } = await this.sb
@@ -112,16 +101,5 @@ export class SupabaseBackend implements Backend {
       return `Não deu para ligar os avisos: ${(e as Error).message}`;
     }
     return 'Avisos ligados neste aparelho. Você será chamado quando baterem na porta, numa emergência, numa perda ou quando a expedição voltar.';
-  }
-
-  leaving(): void {
-    if (!this.session) return;
-    // keepalive deixa a requisição terminar mesmo com a aba fechando.
-    void fetch(`${this.url}/functions/v1/game`, {
-      method: 'POST',
-      keepalive: true,
-      headers: { 'Content-Type': 'application/json', apikey: this.key, Authorization: `Bearer ${this.session.access_token}` },
-      body: JSON.stringify({ action: 'command', cmd: { type: 'seen' } } satisfies Body),
-    }).catch(() => {});
   }
 }

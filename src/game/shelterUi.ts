@@ -40,6 +40,14 @@ function gearLabel(id: keyof typeof ITEMS): string {
   return `${ITEMS[id].icon} <span class="${r === 'comum' ? '' : `rar-${r}`}" title="${RARITY_INFO[r].name}">${ITEMS[id].name}</span>`;
 }
 
+/** Onde o abrigo está salvo agora, no canto da barra de cima. */
+function netTag(acc: Account): string {
+  if (!acc.online) return '<span class="tb-net muted" title="O abrigo fica só neste navegador">💾 offline</span>';
+  if (!acc.pending) return `<span class="tb-net muted" title="Tudo salvo no servidor">☁️ salvo</span>`;
+  if (acc.reachable) return `<span class="tb-net muted" title="${acc.pending} ações subindo">☁️ enviando</span>`;
+  return `<span class="tb-net warn" title="${acc.pending} ações guardadas neste aparelho, sobem quando a internet voltar">📡 sem internet</span>`;
+}
+
 type Cmd =
   | { cmd: 'tab'; tab: Tab }
   | { cmd: 'task'; id: string; task: TaskId }
@@ -327,7 +335,7 @@ export class ShelterUi {
         <span class="tb-tags">${s.raining ? '<span title="Chovendo: o coletor enche">🌧️</span>' : ''}
           <span title="Em casa / vivos">👥 ${home}/${alive.length}</span>
           ${s.rationing ? '<span class="warn" title="Racionando">½🥫</span>' : ''}</span>
-        <span class="tb-net muted">${acc.online ? '☁️ online' : '💾 offline'}</span>
+        ${netTag(acc)}
       </div>
       <div class="tb-res">${resources}</div>`;
   }
@@ -653,9 +661,13 @@ export class ShelterUi {
     let body: string;
     if (!acc.online) body = '<div class="small muted">Modo offline: o abrigo fica salvo só neste navegador.</div>';
     else if (!acc.anonymous && acc.email) body = `<div class="small">Salvo na conta <strong>${acc.email}</strong>.</div>`;
+
     else
       body = `<div class="small muted" style="margin-bottom:6px">Você está jogando como anônimo. Vincule um e-mail para não perder o abrigo se trocar de aparelho.</div>
         <div class="row"><input name="email" type="email" placeholder="seu@email.com" autocomplete="email"/>${cmdBtn('Vincular', { cmd: 'link' })}</div>`;
+    if (acc.online && acc.pending) {
+      body += `<div class="small ${acc.reachable ? 'muted' : 'warn'}" style="margin-top:6px">${acc.reachable ? 'Enviando' : 'Sem internet.'} ${acc.pending} ${acc.pending === 1 ? 'ação guardada' : 'ações guardadas'} neste aparelho${acc.reachable ? '…' : ', sobem quando a conexão voltar.'}</div>`;
+    }
     return `<div class="card"><h3>Conta</h3>${body}${this.notice ? `<div class="small warn" style="margin-top:6px">${this.notice}</div>` : ''}</div>`;
   }
 

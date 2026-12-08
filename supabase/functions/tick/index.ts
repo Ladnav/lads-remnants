@@ -45,20 +45,17 @@ Deno.serve(async () => {
 
   const out = { users: byUser.size, advanced: 0, sent: 0, removed: 0, failed: 0 };
   for (const [userId, list] of byUser) {
-    const { data: row } = await admin.from('shelters').select('state, version').eq('user_id', userId).maybeSingle();
+    const { data: row } = await admin.from('shelters').select('state, notified_at').eq('user_id', userId).maybeSingle();
     if (!row) continue;
-    const { state, changed, notice } = tickShelter(row.state, now);
+    // O estado oficial não é tocado: ele só muda com as ações do jogador (a fila offline precisa bater).
+    // Aqui só se simula até agora numa cópia, a partir de onde o último aviso parou.
+    const from = row.notified_at ? Date.parse(row.notified_at) : 0;
+    const wasOver = isFinished(row.state);
+    const { state, changed, notice } = tickShelter(row.state, now, from);
     if (!changed) continue;
-    // Mesma checagem de versão da função "game": se o jogador mexeu no meio, o dele vale.
-    const { data: updated } = await admin
-      .from('shelters')
-      .update({ state, hour: state.hour, updated_at: new Date(now).toISOString(), version: row.version + 1 })
-      .eq('user_id', userId)
-      .eq('version', row.version)
-      .select('version');
-    if (!updated?.length) continue;
+    await admin.from('shelters').update({ notified_at: new Date(now).toISOString() }).eq('user_id', userId);
     out.advanced++;
-    if (isFinished(state) && !isFinished(row.state)) {
+    if (isFinished(state) && !wasOver) {
       await admin.from('play_events').insert({ user_id: userId, kind: state.ended ? 'evacuated' : 'game_over', day: Math.floor(state.hour / 24) + 1, alive: 0, data: { offline: true } });
     }
     if (!notice) continue;

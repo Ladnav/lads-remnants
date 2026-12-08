@@ -1,4 +1,5 @@
 import { abandonRaid, applyCommand, devSkip, finishRaid, newShelter, openShelter, randomSeed, startRaid, type RaidRequest, type ShelterCommand } from '../server/game';
+import { advanceTo, markSeen } from '../sim/shelter/shelter';
 import type { Action } from '../sim/raid/types';
 import type { RaidOutcome } from '../sim/shelter/shelter';
 import type { RaidTicket, ShelterState } from '../sim/shelter/types';
@@ -15,6 +16,10 @@ export interface Account {
   online: boolean;
   anonymous: boolean;
   email: string | null;
+  /** Ações feitas sem internet que ainda não foram para o servidor. */
+  pending?: number;
+  /** A última conversa com o servidor deu certo. */
+  reachable?: boolean;
 }
 
 /** De onde vem o estado oficial do jogo: o navegador (offline) ou o Supabase (online). */
@@ -32,6 +37,16 @@ export interface Backend {
   leaving(): void;
   /** Liga os avisos neste aparelho; devolve a mensagem para mostrar ao jogador. */
   enablePush(): Promise<string>;
+  /** O relógio da tela: avança o abrigo até agora. Devolve quantas horas de jogo passaram. */
+  advance(nowMs: number): number;
+  /** O jogador está olhando a tela (para o relatório de quando voltar). */
+  seen(): void;
+  /** Avisa quando o estado muda sem o jogador pedir (resposta do servidor). */
+  onState(cb: (s: ShelterState, note?: string) => void): void;
+  /** Conversa com o servidor agora, se houver internet. */
+  sync(): Promise<void>;
+  /** Primeira abertura sem internet: começa um abrigo novo neste aparelho, que sobe depois. */
+  startOffline?(): void;
 }
 
 /** Em que pé estão os avisos neste aparelho. */
@@ -109,4 +124,16 @@ export class LocalBackend implements Backend {
   enablePush(): Promise<string> {
     return Promise.resolve('No modo offline não há avisos: é o servidor que vigia o abrigo com o jogo fechado.');
   }
+
+  advance(nowMs: number): number {
+    return this.state ? advanceTo(this.state, nowMs) : 0;
+  }
+
+  seen(): void {
+    if (this.state) markSeen(this.state);
+  }
+
+  onState(): void {}
+
+  async sync(): Promise<void> {}
 }

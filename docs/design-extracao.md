@@ -56,6 +56,18 @@ foi feito.
 | Refazer uma incursão até sair boa (fechar o jogo e tentar de novo) | **Talão de sementes:** a cada sincronização o servidor entrega as próximas 10 sementes de incursão, já registradas. A incursão offline usa a próxima da lista. Abandonar consome a semente e conta como fuga, como hoje. Acabaram as 10: só com internet. |
 | Inventar loot | O loot nunca é enviado. O servidor refaz a incursão a partir da semente e dos passos, como já faz hoje. |
 
+### Como ficou (fase 1a)
+- `src/server/sync.ts`: a fila (`SyncOp`: abrir, comando, começar e terminar incursão), a conferência
+  no servidor (`syncOps`), o talão (`seeds` no estado, repostos para 10 a cada sincronização) e a
+  impressão do estado (`stateHash`, com as chaves em ordem porque o banco reordena o JSON).
+- `src/net/synced.ts`: o aparelho guarda o último estado confirmado e a fila; o estado da tela é os
+  dois somados. Cada ação tem um número por aparelho, então uma fila mandada duas vezes (resposta
+  perdida, aba fechando) vale uma vez só.
+- O relógio dos avisos (`tick`) não grava mais o estado: simula numa cópia e guarda só até onde já
+  avisou (`notified_at`). Se gravasse, a fila de quem jogou sem internet deixaria de bater.
+- Limite conhecido: quem apaga os dados do navegador volta para a última sincronização e reaproveita
+  as sementes que ainda não tinham subido. Perde tudo o que fez offline, então não compensa.
+
 ### O que funciona sem internet
 | Recurso | Offline | Observação |
 |---|---|---|
@@ -320,7 +332,7 @@ Cada fase termina jogável, testada e publicável.
 | **0a** ✅ | Tipos de item, raridade, tabelas N1 a N4, brilho; migração do save (feito em 2026-11-24; sem migração: os ids de item não mudaram) | Testes de tabela (distribuição dentro do esperado em 10 mil sorteios); saves antigos abrem |
 | **0b** ✅ | Equipamento: 4 espaços, armas com desgaste, arma de fogo com mira, arsenal, tela antes da incursão (feito em 2026-11-24; rádio de pilha ficou de fora) | Uma incursão com revólver e outra só com faca mostram a diferença de barulho e risco |
 | **0c** ✅ | Chaves persistentes, salas especiais, corpo recuperável (feito em 2026-11-24; locais secretos Bunker e Banco ficaram para depois) | Chave achada no Mercado abre a sala da Oficina na incursão seguinte |
-| **1a** | Um save que sincroniza: fila de comandos, talão de sementes, conferência no servidor | Jogar 1 dia offline, reconectar, e o servidor aceitar; relógio adiantado é recusado |
+| **1a** ✅ | Um save que sincroniza: fila de comandos, talão de sementes, conferência no servidor (feito em 2026-11-24) | Jogar 1 dia offline, reconectar, e o servidor aceitar; relógio adiantado é recusado |
 | **1b** | Esconderijo, depósito exposto, defesas, saqueador humano | Testes das regras de proteção e teto de 25% |
 | **1c** | Invasão simulada no motor da incursão, replay "Ver a invasão" | Replay mostra exatamente o que o relatório diz |
 | **2** | Comunidades do computador, guardas humanos, rancor, acordo | Invadir os Saqueadores do Viaduto e receber o revide nas noites seguintes |
